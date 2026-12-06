@@ -1083,6 +1083,16 @@ pub(crate) fn js_wave_app(window: &mut Window, cx: &mut App, wave: impl FnOnce()
 
 thread_local! {
     static REPAINT_ALL: Cell<Option<fn(&mut App)>> = const { Cell::new(None) };
+    /// [`crate::surface::page_light`] of the window being built.
+    static PAGE_LIGHT: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// Page colours in `window` are painted no brighter than its display allows now; an element's
+/// `dynamic-range-limit` bounds them further ([`apply_computed_style`]).
+fn begin_light(window: &mut Window) {
+    let light = crate::surface::page_light(windows::key(window));
+    PAGE_LIGHT.with(|c| c.set(light));
+    window.vn_set_light_base(Some(light));
 }
 
 pub fn set_repaint_all(f: fn(&mut App)) {
@@ -1873,6 +1883,7 @@ pub fn build_root<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> AnyEl
         w.control_hitboxes.clear();
     });
     arm_pick_hitboxes(window);
+    begin_light(window);
     crate::cache::begin_frame(window, now);
     crate::cull::begin_frame(window, now);
     crate::live_state::begin_draw(focused_node(window, cx), window);
@@ -2119,6 +2130,7 @@ pub fn build_subtree<V: 'static>(id: u32, window: &mut Window, cx: &mut Context<
         w.any_drag_region = false;
         w.control_hitboxes.clear();
     });
+    begin_light(window);
     crate::cache::begin_frame(window, now);
     crate::cull::begin_frame(window, now);
     crate::live_state::begin_draw(focused_node(window, cx), window);
@@ -4009,6 +4021,9 @@ where
     E: gpui::Styled + gpui::StatefulInteractiveElement + 'static,
 {
     *e.style() = (*cs.base).clone();
+    if let Some(limit) = cs.extras.dynamic_range_limit {
+        e.style().vn_light_limit = Some(limit.headroom(PAGE_LIGHT.with(Cell::get)));
+    }
     crate::vertical_align::apply(e.style(), id);
     if let Some(capture) = crate::view_transition::capture_of(id) {
         e.style().vn_capture = Some(capture);

@@ -35,6 +35,8 @@ struct Probe {
     reported: Reported,
     platform: platform::State,
     output: Output,
+    /// [`page_light`] as the window's page was last painted with it.
+    page_light: Option<f32>,
 }
 
 /// The window's HDR output: the SDR white it draws at while on, and the headroom it asks for.
@@ -50,6 +52,14 @@ struct Output {
 impl Probe {
     fn capable(&self) -> bool {
         self.display.known && self.display.hdr && !self.output.refused
+    }
+
+    fn page_light(&self) -> f32 {
+        if self.capable() && self.output.sdr_white.is_some() {
+            self.display.potential_headroom
+        } else {
+            1.0
+        }
     }
 
     fn take(&mut self, read: Option<SurfaceDisplay>, now: Instant) {
@@ -235,6 +245,22 @@ pub(super) fn reach(key: WinKey) -> f32 {
             .get(&key)
             .filter(|probe| probe.capable())
             .map_or(1.0, |probe| probe.display.potential_headroom)
+    })
+}
+
+/// The brightest a page colour may be painted in `key`'s window, in units of SDR white: the most
+/// its display can show while the window draws HDR, else SDR white.
+pub(super) fn page_light(key: WinKey) -> f32 {
+    PROBES.with(|p| p.borrow().get(&key).map_or(1.0, Probe::page_light))
+}
+
+/// [`page_light`] for `key`, when it moved since the last call.
+pub(super) fn page_light_moved(key: WinKey) -> Option<f32> {
+    PROBES.with(|p| {
+        let mut probes = p.borrow_mut();
+        let probe = probes.get_mut(&key)?;
+        let light = probe.page_light();
+        (probe.page_light.replace(light) != Some(light)).then_some(light)
     })
 }
 
@@ -754,6 +780,50 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_colours_reach_the_display_only_while_the_window_draws_hdr() {
+        let key: WinKey = 0x47_0002;
+        assert_eq!(page_light(key), 1.0, "unknown");
+        let now = Instant::now();
+        sample_edr(key, 1.0, now);
+        assert_eq!(page_light(key), 1.0, "an 8-bit window clips at white");
+        assert_eq!(page_light_moved(key), Some(1.0), "the first paint");
+        assert_eq!(page_light_moved(key), None);
+        PROBES.with(|p| {
+            let mut probes = p.borrow_mut();
+            let output = &mut probes.get_mut(&key).unwrap().output;
+            output.answered(
+                Some(gpui::HdrOutput {
+                    sdr_white: 1.0,
+                    content_headroom: 16.0,
+                }),
+                true,
+            );
+        });
+        sample_edr(key, 5.3, now);
+        assert_eq!(
+            page_light(key),
+            16.0,
+            "the display's reach, not its headroom now"
+        );
+        assert_eq!(page_light_moved(key), Some(16.0));
+        sample_edr(key, 8.8, now);
+        assert_eq!(
+            page_light_moved(key),
+            None,
+            "the headroom moving repaints nothing"
+        );
+        PROBES.with(|p| {
+            p.borrow_mut()
+                .get_mut(&key)
+                .unwrap()
+                .output
+                .answered(None, true)
+        });
+        assert_eq!(page_light_moved(key), Some(1.0));
+        forget(key);
+    }
 
     #[test]
     fn a_watched_display_is_told_when_known_and_again_only_when_it_changes() {
