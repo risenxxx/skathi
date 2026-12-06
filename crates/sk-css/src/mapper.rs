@@ -1994,9 +1994,10 @@ fn in_space(c: &CssColor, space: RgbSpace) -> Option<[f32; 4]> {
 
 /// A concrete colour in sRGB channels. `lab()`, `oklch()`, `color()` and the rest are converted
 /// and clipped per channel, which is what browsers paint on an sRGB display; `color-mix()` and
-/// relative colours arrive here already computed.
+/// relative colours arrive here already computed. `color(srgb …)` and `color(srgb-linear …)` keep
+/// light above SDR white (see [`HDR_LIGHT_MAX`]).
 pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
-    use lightningcss::values::color::{ColorSpace, SRGB};
+    use lightningcss::values::color::{ColorSpace, PredefinedColor, SRGB};
     match c {
         CssColor::RGBA(c) => Some([
             c.red as f32 / 255.0,
@@ -2004,6 +2005,21 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
             c.blue as f32 / 255.0,
             c.alpha_f32(),
         ]),
+        CssColor::Predefined(p)
+            if matches!(
+                **p,
+                PredefinedColor::SRGB(_) | PredefinedColor::SRGBLinear(_)
+            ) =>
+        {
+            let c = SRGB::try_from(c).ok()?.resolve_missing();
+            let top = gpui::vn_srgb_encode(HDR_LIGHT_MAX);
+            Some([
+                c.r.clamp(0.0, top),
+                c.g.clamp(0.0, top),
+                c.b.clamp(0.0, top),
+                c.alpha.clamp(0.0, 1.0),
+            ])
+        }
         CssColor::LAB(_) | CssColor::Predefined(_) | CssColor::Float(_) => {
             let c = SRGB::try_from(c).ok()?.resolve_missing();
             Some([c.r, c.g, c.b, c.alpha].map(|v| v.clamp(0.0, 1.0)))
@@ -2019,6 +2035,11 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
         CssColor::CurrentColor | CssColor::System(_) => None,
     }
 }
+
+/// The brightest colour a stylesheet can ask for, in units of SDR white in linear light:
+/// `color(srgb-linear 16 16 16)`, an XDR display's potential headroom. What is painted is bounded
+/// further by the element's `dynamic-range-limit` and the display.
+pub const HDR_LIGHT_MAX: f32 = 16.0;
 
 /// The name `color-scheme` is carried under among the inherited custom properties.
 pub const COLOR_SCHEME: &str = "color-scheme";
@@ -8573,6 +8594,40 @@ mod tests {
             g > r && g > b && g > 220,
             "a too-vivid green stays green: {r} {g} {b}"
         );
+    }
+
+    #[test]
+    fn srgb_and_srgb_linear_keep_light_above_sdr_white() {
+        let rgba = |decl: &str| -> gpui::Rgba { clean(decl).text.color.unwrap().into() };
+        let enc = gpui::vn_srgb_encode;
+        let c = rgba("color: color(srgb-linear 2 2 2)");
+        for v in [c.r, c.g, c.b] {
+            assert!((v - enc(2.0)).abs() < 1e-4, "{c:?}");
+        }
+        let c = rgba("color: color(srgb-linear 2.6 1.3 0.5 / 0.8)");
+        let want = [enc(2.6), enc(1.3), enc(0.5)];
+        for (v, w) in [c.r, c.g, c.b].into_iter().zip(want) {
+            assert!((v - w).abs() < 1e-3, "{c:?} against {want:?}");
+        }
+        assert!((c.a - 0.8).abs() < 1e-6);
+        // `color(srgb …)` is encoded already.
+        let c = rgba("color: color(srgb 1.5 1.5 1.5)");
+        assert!((c.r - 1.5).abs() < 1e-4, "{c:?}");
+        // Up to the cap; negative channels still clip.
+        let c = rgba("color: color(srgb-linear 100 -1 0)");
+        assert!(
+            (c.r - enc(HDR_LIGHT_MAX)).abs() < 1e-3 && c.g == 0.0,
+            "{c:?}"
+        );
+        // White and every other form are as before.
+        assert_eq!(
+            rgb8(clean("color: color(srgb-linear 1 1 1)").text.color),
+            [255, 255, 255, 255]
+        );
+        let c = rgba("color: color(display-p3 2 2 2)");
+        assert!(c.r <= 1.0 && c.g <= 1.0 && c.b <= 1.0, "{c:?}");
+        let c = rgba("background-color: color(srgb-linear 3 3 3); color: color(rec2020 2 2 2)");
+        assert!(c.r <= 1.0, "{c:?}");
     }
 
     #[test]
