@@ -2041,6 +2041,84 @@ pub(crate) fn srgb(c: &CssColor) -> Option<[f32; 4]> {
 /// further by the element's `dynamic-range-limit` and the display.
 pub const HDR_LIGHT_MAX: f32 = 16.0;
 
+/// What becomes of a colour in a declaration that asks for more light than SDR white.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AboveWhite {
+    /// `color(srgb …)` or `color(srgb-linear …)`: painted up to the element's limit.
+    Kept,
+    /// Beyond [`HDR_LIGHT_MAX`].
+    Capped,
+    /// Another `color()` space, clipped at white.
+    Clipped,
+}
+
+/// The `color()` values in `value` that ask for more light than SDR white, the worst first.
+pub(crate) fn above_white(value: &str) -> Option<AboveWhite> {
+    use lightningcss::traits::Parse;
+    use lightningcss::values::color::PredefinedColor as P;
+    let lower = value.to_ascii_lowercase();
+    let mut worst = None;
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("color(").map(|i| from + i) {
+        from = at + "color(".len();
+        if lower[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            continue;
+        }
+        let mut depth = 0usize;
+        let Some(end) = lower[at..].char_indices().find_map(|(i, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(at + i + 1);
+                    }
+                }
+                _ => {}
+            }
+            None
+        }) else {
+            break;
+        };
+        let Ok(CssColor::Predefined(color)) = CssColor::parse_string(&value[at..end]) else {
+            continue;
+        };
+        let brightest = |r: f32, g: f32, b: f32| r.max(g).max(b);
+        let found = match *color {
+            P::SRGB(c) if brightest(c.r, c.g, c.b) > gpui::vn_srgb_encode(HDR_LIGHT_MAX) => {
+                Some(AboveWhite::Capped)
+            }
+            P::SRGBLinear(c) if brightest(c.r, c.g, c.b) > HDR_LIGHT_MAX => {
+                Some(AboveWhite::Capped)
+            }
+            P::SRGB(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Kept),
+            P::SRGBLinear(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Kept),
+            P::DisplayP3(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Clipped),
+            P::A98(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Clipped),
+            P::ProPhoto(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Clipped),
+            P::Rec2020(c) if brightest(c.r, c.g, c.b) > 1.0 => Some(AboveWhite::Clipped),
+            P::XYZd50(c) if c.y > 1.0 => Some(AboveWhite::Clipped),
+            P::XYZd65(c) if c.y > 1.0 => Some(AboveWhite::Clipped),
+            _ => None,
+        };
+        let rank = |a: Option<AboveWhite>| match a {
+            None => 0,
+            Some(AboveWhite::Kept) => 1,
+            Some(AboveWhite::Capped) => 2,
+            Some(AboveWhite::Clipped) => 3,
+        };
+        if rank(found) > rank(worst) {
+            worst = found;
+        }
+        from = end;
+    }
+    worst
+}
+
 /// The name `color-scheme` is carried under among the inherited custom properties.
 pub const COLOR_SCHEME: &str = "color-scheme";
 pub(crate) const IMAGE_RENDERING: &str = "image-rendering";

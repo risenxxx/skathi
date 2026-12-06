@@ -69,6 +69,9 @@ describe("CSS the engine does not apply (SK4xxx)", () => {
     expect(code("-moz-appearance", "none")).toBeNull();
     expect(code("font-smoothing", "antialiased")).toBeNull();
     expect(code("-webkit-font-smoothing", "antialiased")).toBe("SK4008");
+    expect(code("color", "color(srgb-linear 4 4 4)")).toBeNull();
+    expect(code("color", "color(display-p3 2 2 2)")).toBe("SK4009");
+    expect(code("fill", "color(srgb-linear 2 2 2)")).toBe("SK4009");
     expect(code("font-smoothing", "none")).toBe("SK4002");
     expect(code("line-metrics", "snapped")).toBeNull();
     expect(code("line-leading", "above")).toBeNull();
